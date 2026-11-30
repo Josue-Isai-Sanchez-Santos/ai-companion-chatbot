@@ -1,0 +1,43 @@
+{
+    "success": {
+        "scene_id": 11,
+        "turn_id": 20,
+        "next_speaker_profile_id": 2,
+        "reason": "explicit_address",
+        "continue_scene": true,
+        "requires_user_input": false
+    },
+    "pause": {
+        "scene_id": 11,
+        "turn_id": 20,
+        "next_speaker_profile_id": null,
+        "reason": "waiting_for_user",
+        "continue_scene": false,
+        "requires_user_input": true
+    },
+    "unknown_speaker": {
+        "scene_id": 11,
+        "turn_id": 20,
+        "next_speaker_profile_id": 999,
+        "reason": "explicit_address",
+        "continue_scene": true,
+        "requires_user_input": false
+    },
+    "absent_speaker": {
+        "scene_id": 11,
+        "turn_id": 20,
+        "next_speaker_profile_id": 4,
+        "reason": "explicit_address",
+        "continue_scene": true,
+        "requires_user_input": false
+    },
+    "wrong_recipient": {
+        "scene_id": 11,
+        "turn_id": 20,
+        "next_speaker_profile_id": 3,
+        "reason": "scene_flow",
+        "continue_scene": true,
+        "requires_user_input": false
+    },
+    "malformed": "{\"scene_id\": 11, \"turn_id\":"
+}
