@@ -33,7 +33,7 @@ final class SimulatedSceneDirectorGateway implements SceneDirectorGateway
                 'Simulated director requires a simulated model descriptor.'
             );
         }
-
+        $descriptor->generationOptions();
         $response = $this->buildResponse(
             $request
         );

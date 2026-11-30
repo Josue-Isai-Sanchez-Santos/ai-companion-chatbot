@@ -35,12 +35,14 @@ final class LaravelAiDirectorTransport implements DirectorTransport
             $model
         );
 
+        $options = $model->generationOptions();
+
         try {
             $response = $this->agent->prompt(
                 $requestJson,
                 provider: $model->provider,
                 model: $model->model,
-                timeout: $model->timeout,
+                timeout: $options->timeout,
             );
         } catch (Throwable) {
             /*

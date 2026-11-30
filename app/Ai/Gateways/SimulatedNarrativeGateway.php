@@ -22,6 +22,16 @@ final class SimulatedNarrativeGateway implements NarrativeGateway
     public function generate(
         NarrativeRequest $request
     ): NarrativeResponse {
+        return $this->execute(
+            $request,
+            streaming: false
+        );
+    }
+
+    private function execute(
+        NarrativeRequest $request,
+        bool $streaming,
+    ): NarrativeResponse {
         $descriptor = $this->router->forRole(
             'narrator'
         );
@@ -32,6 +42,17 @@ final class SimulatedNarrativeGateway implements NarrativeGateway
         ) {
             throw new LogicException(
                 'Simulated narrator requires a simulated model descriptor.'
+            );
+        }
+
+        $descriptor->generationOptions();
+
+        if (
+            $streaming
+            && ! $descriptor->supportsStreaming
+        ) {
+            throw new LogicException(
+                'Narrative model does not support streaming.'
             );
         }
 
@@ -66,8 +87,9 @@ final class SimulatedNarrativeGateway implements NarrativeGateway
         NarrativeRequest $request,
         callable $onSegment
     ): NarrativeResponse {
-        $response = $this->generate(
-            $request
+        $response = $this->execute(
+            $request,
+            streaming: true
         );
 
         if ($response->error !== null) {

@@ -37,6 +37,8 @@ final class LaravelAiSceneDirectorGateway implements SceneDirectorGateway
             $descriptor
         );
 
+        $options = $descriptor->generationOptions();
+
         $metadata = new ProviderMetadata(
             driver: 'laravel',
             provider: $descriptor->provider,
@@ -76,7 +78,8 @@ final class LaravelAiSceneDirectorGateway implements SceneDirectorGateway
             return $this->codec->decode(
                 $responseJson,
                 $request,
-                $metadata
+                $metadata,
+                $options->maxResponseBytes
             );
         } catch (InvalidArgumentException) {
             return $this->failure(

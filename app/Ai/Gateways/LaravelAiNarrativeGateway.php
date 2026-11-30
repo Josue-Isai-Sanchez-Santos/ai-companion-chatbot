@@ -80,6 +80,8 @@ final class LaravelAiNarrativeGateway implements NarrativeGateway
             $streaming
         );
 
+        $options = $descriptor->generationOptions();
+
         $metadata = new ProviderMetadata(
             driver: 'laravel',
             provider: $descriptor->provider,
@@ -96,7 +98,8 @@ final class LaravelAiNarrativeGateway implements NarrativeGateway
                     $this->transport->stream(
                         $requestJson,
                         $descriptor
-                    )
+                    ),
+                    $options->maxResponseBytes
                 )
                 : $this->transport->send(
                     $requestJson,
@@ -106,7 +109,8 @@ final class LaravelAiNarrativeGateway implements NarrativeGateway
             return $this->codec->decode(
                 $responseJson,
                 $request,
-                $metadata
+                $metadata,
+                $options->maxResponseBytes
             );
         } catch (NarrativeTransportException $exception) {
             return $this->failure(

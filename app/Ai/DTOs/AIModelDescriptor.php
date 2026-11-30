@@ -22,5 +22,23 @@ final readonly class AIModelDescriptor
         public string $outputFormat,
         public bool $supportsCancellation,
         public string $status,
+        public ?GenerationProfile $generationProfile = null,
     ) {}
+
+    public function generationOptions(): ResolvedGenerationProfile
+    {
+        $profile = $this->generationProfile
+            ?? GenerationProfile::fromConfiguration(
+                $this->role,
+                [
+                    'timeout' => $this->timeout,
+                    'output_format' => $this->outputFormat,
+                ]
+            );
+
+        return ResolvedGenerationProfile::resolve(
+            $profile,
+            $this
+        );
+    }
 }

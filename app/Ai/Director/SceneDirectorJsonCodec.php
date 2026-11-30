@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Ai\Director;
 
+use App\Ai\DTOs\GenerationProfile;
 use App\Ai\DTOs\ProviderMetadata;
 use App\Ai\DTOs\SceneDirectorRequest;
 use App\Ai\DTOs\SceneDirectorResponse;
@@ -29,7 +30,8 @@ final class SceneDirectorJsonCodec
         'no_available_speaker',
     ];
 
-    private const MAX_RESPONSE_BYTES = 8192;
+    private const MAX_RESPONSE_BYTES =
+        GenerationProfile::DIRECTOR_MAX_RESPONSE_BYTES;
 
     /**
      * Encode a validated director request.
@@ -58,15 +60,24 @@ final class SceneDirectorJsonCodec
         string $json,
         SceneDirectorRequest $request,
         ProviderMetadata $metadata,
+        ?int $maxResponseBytes = null,
     ): SceneDirectorResponse {
+        $limit = min(
+            $maxResponseBytes ?? self::MAX_RESPONSE_BYTES,
+            self::MAX_RESPONSE_BYTES
+        );
+
         if (
-            trim($json) === ''
-            || strlen($json) > self::MAX_RESPONSE_BYTES
+            $limit < 1
+            || trim($json) === ''
+            || strlen($json) > $limit
         ) {
             throw new InvalidArgumentException(
                 'Invalid director response size.'
             );
         }
+
+        // Continúa aquí con el try existente de json_decode().
 
         try {
             $decoded = json_decode(

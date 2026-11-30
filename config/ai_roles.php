@@ -1,5 +1,7 @@
 <?php
 
+use App\Ai\DTOs\GenerationProfile;
+
 return [
 
     /*
@@ -66,9 +68,26 @@ return [
             null
         ),
 
-        'timeout' => (int) env(
-            'AI_DIRECTOR_TIMEOUT',
-            60
+        'timeout' => GenerationProfile::normalizeInteger(
+            env(
+                'AI_DIRECTOR_TIMEOUT',
+                60
+            )
+        ),
+
+        'max_response_bytes' => env(
+            'AI_DIRECTOR_MAX_RESPONSE_BYTES',
+            GenerationProfile::DIRECTOR_MAX_RESPONSE_BYTES
+        ),
+
+        'max_output_tokens' => env(
+            'AI_DIRECTOR_MAX_OUTPUT_TOKENS',
+            null
+        ),
+
+        'temperature' => env(
+            'AI_DIRECTOR_TEMPERATURE',
+            null
         ),
 
         'context_window' => env(
@@ -124,9 +143,26 @@ return [
             null
         ),
 
-        'timeout' => (int) env(
-            'AI_NARRATOR_TIMEOUT',
-            120
+        'timeout' => GenerationProfile::normalizeInteger(
+            env(
+                'AI_NARRATOR_TIMEOUT',
+                120
+            )
+        ),
+
+        'max_response_bytes' => env(
+            'AI_NARRATOR_MAX_RESPONSE_BYTES',
+            GenerationProfile::NARRATOR_MAX_RESPONSE_BYTES
+        ),
+
+        'max_output_tokens' => env(
+            'AI_NARRATOR_MAX_OUTPUT_TOKENS',
+            null
+        ),
+
+        'temperature' => env(
+            'AI_NARRATOR_TEMPERATURE',
+            null
         ),
 
         'context_window' => env(

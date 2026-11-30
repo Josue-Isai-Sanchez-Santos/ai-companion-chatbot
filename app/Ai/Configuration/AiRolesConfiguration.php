@@ -2,6 +2,7 @@
 
 namespace App\Ai\Configuration;
 
+use App\Ai\DTOs\GenerationProfile;
 use LogicException;
 
 final class AiRolesConfiguration
@@ -118,6 +119,20 @@ final class AiRolesConfiguration
         ) {
             throw new LogicException(
                 "AI role [{$role}] has an invalid timeout."
+            );
+        }
+
+        GenerationProfile::fromConfiguration(
+            $role,
+            $configuration
+        );
+
+        if (
+            ($configuration['supports_structured_output'] ?? null)
+            !== true
+        ) {
+            throw new LogicException(
+                "AI role [{$role}] requires structured output support."
             );
         }
     }

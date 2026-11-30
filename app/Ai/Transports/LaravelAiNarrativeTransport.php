@@ -34,7 +34,7 @@ final class LaravelAiNarrativeTransport implements NarrativeTransport
         $this->assertExecutionAllowed(
             $model
         );
-
+        $options = $model->generationOptions();
         try {
             $response = $this->agent->prompt(
                 $requestJson,
@@ -83,6 +83,7 @@ final class LaravelAiNarrativeTransport implements NarrativeTransport
             $requestJson,
             $model
         );
+
     }
 
     /**
@@ -99,7 +100,7 @@ final class LaravelAiNarrativeTransport implements NarrativeTransport
         $this->assertExecutionAllowed(
             $model
         );
-
+        $options = $model->generationOptions();
         $ended = false;
         $messageId = null;
 

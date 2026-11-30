@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Ai\Narrative;
 
+use App\Ai\DTOs\GenerationProfile;
 use App\Ai\DTOs\NarrativeRequest;
 use App\Ai\DTOs\NarrativeResponse;
 use App\Ai\DTOs\NarrativeSegment;
@@ -32,7 +33,8 @@ final class NarrativeJsonCodec
         'dialogue',
     ];
 
-    public const MAX_RESPONSE_BYTES = 131072;
+    public const MAX_RESPONSE_BYTES =
+        GenerationProfile::NARRATOR_MAX_RESPONSE_BYTES;
 
     public const MAX_SEGMENTS = 16;
 
@@ -59,15 +61,22 @@ final class NarrativeJsonCodec
         string $json,
         NarrativeRequest $request,
         ProviderMetadata $metadata,
+        ?int $maxResponseBytes = null,
     ): NarrativeResponse {
+        $limit = $this->responseLimit(
+            $maxResponseBytes
+        );
+
         if (
             trim($json) === ''
-            || strlen($json) > self::MAX_RESPONSE_BYTES
+            || strlen($json) > $limit
         ) {
             throw new InvalidArgumentException(
                 'Invalid narrative response size.'
             );
         }
+
+        // Continúa aquí con el try existente de json_decode().
 
         try {
             $decoded = json_decode(
@@ -116,8 +125,13 @@ final class NarrativeJsonCodec
      * provider text fragments.
      */
     public function collectDeltas(
-        iterable $deltas
+        iterable $deltas,
+        ?int $maxResponseBytes = null,
     ): string {
+        $limit = $this->responseLimit(
+            $maxResponseBytes
+        );
+
         $buffer = '';
         $count = 0;
 
@@ -138,7 +152,7 @@ final class NarrativeJsonCodec
 
             if (
                 strlen($delta)
-                > self::MAX_RESPONSE_BYTES - strlen($buffer)
+                > $limit - strlen($buffer)
             ) {
                 throw new InvalidArgumentException(
                     'Narrative stream exceeds the response size limit.'
@@ -149,6 +163,23 @@ final class NarrativeJsonCodec
         }
 
         return $buffer;
+    }
+
+    private function responseLimit(
+        ?int $requestedLimit
+    ): int {
+        $limit = min(
+            $requestedLimit ?? self::MAX_RESPONSE_BYTES,
+            self::MAX_RESPONSE_BYTES
+        );
+
+        if ($limit < 1) {
+            throw new InvalidArgumentException(
+                'Invalid narrative response limit.'
+            );
+        }
+
+        return $limit;
     }
 
     private function validatedObject(

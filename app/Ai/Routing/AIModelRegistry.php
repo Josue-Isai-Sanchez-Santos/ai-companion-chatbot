@@ -3,6 +3,7 @@
 namespace App\Ai\Routing;
 
 use App\Ai\DTOs\AIModelDescriptor;
+use App\Ai\DTOs\GenerationProfile;
 use LogicException;
 
 final class AIModelRegistry
@@ -165,6 +166,13 @@ final class AIModelRegistry
             $model = null;
         }
 
+        $generationProfile = $v2Role
+    ? GenerationProfile::fromConfiguration(
+        $role,
+        $options
+    )
+    : null;
+
         return new AIModelDescriptor(
             role: $role,
             driver: $driver,
@@ -177,6 +185,7 @@ final class AIModelRegistry
             outputFormat: $format,
             supportsCancellation: $cancellation,
             status: $status,
+            generationProfile: $generationProfile,
         );
     }
 
