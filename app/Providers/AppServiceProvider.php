@@ -5,7 +5,12 @@ namespace App\Providers;
 use App\Ai\Contracts\AIRoleRouterContract;
 use App\Ai\Contracts\ChatGateway;
 use App\Ai\Contracts\EmbeddingGateway;
+use App\Ai\Contracts\NarrativeGateway;
+use App\Ai\Contracts\SceneDirectorGateway;
+use App\Ai\Gateways\SimulatedNarrativeGateway;
+use App\Ai\Gateways\SimulatedSceneDirectorGateway;
 use App\Ai\Routing\AIRoleRouter;
+use App\Ai\Simulation\SimulationFixture;
 use App\Models\Character;
 use App\Models\Conversation;
 use App\Models\GeneratedAsset;
@@ -34,6 +39,27 @@ class AppServiceProvider extends ServiceProvider
         $this->app->bind(
             AIRoleRouterContract::class,
             AIRoleRouter::class
+        );
+
+        /*
+         * Deterministic fixtures for AI Companion v2.0.
+         */
+        $this->app->bind(
+            SimulationFixture::class,
+            static fn (): SimulationFixture => new SimulationFixture
+        );
+
+        /*
+         * Simulation-only gateways.
+         */
+        $this->app->bind(
+            SceneDirectorGateway::class,
+            SimulatedSceneDirectorGateway::class
+        );
+
+        $this->app->bind(
+            NarrativeGateway::class,
+            SimulatedNarrativeGateway::class
         );
 
         $this->app->singleton(
