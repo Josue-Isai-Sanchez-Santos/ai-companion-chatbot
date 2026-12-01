@@ -10,6 +10,10 @@ final readonly class ExecutionReport implements JsonSerializable
 {
     /**
      * @param  list<NarrativeResponse>  $interventions
+     * @param list<array{
+     *     intervention_id: string,
+     *     response: NarrativeResponse
+     * }> $confirmedInterventions
      */
     public function __construct(
         public string $requestId,
@@ -20,6 +24,7 @@ final readonly class ExecutionReport implements JsonSerializable
         public ?int $remainingInterventions,
         public array $interventions,
         public ?InferenceFailure $error = null,
+        public array $confirmedInterventions = [],
     ) {}
 
     public function jsonSerialize(): array
@@ -33,6 +38,7 @@ final readonly class ExecutionReport implements JsonSerializable
             'remaining_interventions' => $this->remainingInterventions,
             'interventions' => $this->interventions,
             'error' => $this->error,
+            'confirmed_interventions' => $this->confirmedInterventions,
         ];
     }
 }

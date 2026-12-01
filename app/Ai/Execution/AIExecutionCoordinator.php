@@ -11,12 +11,15 @@ use App\Ai\DTOs\AIModelDescriptor;
 use App\Ai\DTOs\ExecutionReport;
 use App\Ai\DTOs\InferenceFailure;
 use App\Ai\DTOs\NarrativeRequest;
+use App\Ai\DTOs\ProviderMetadata;
 use App\Ai\DTOs\SceneDirectorRequest;
 use App\Ai\DTOs\SceneDirectorResponse;
 use App\Ai\Exceptions\AiProviderException;
+use App\Ai\Exceptions\NarrativeTransportException;
 use InvalidArgumentException;
 use LogicException;
 use Psr\Log\LoggerInterface;
+use ReflectionClass;
 use Throwable;
 
 final class AIExecutionCoordinator
@@ -78,27 +81,58 @@ final class AIExecutionCoordinator
             $requestId
         );
 
+        $requestHash = TurnExecutionJournal::fingerprint(
+            $initialRequest
+        );
+
         $sceneLock = null;
         $slotLock = null;
 
+        $journal = null;
+        $claimed = false;
+
         $attempts = 0;
         $remaining = null;
-        $interventions = [];
+        $start = 0;
 
-        /*
-         * Build consistent reports for every normal
-         * termination path.
-         */
         $finish = function (
             string $status,
             ?InferenceFailure $error = null,
         ) use (
             $requestId,
+            $requestHash,
             $initialRequest,
+            &$journal,
+            &$claimed,
             &$attempts,
             &$remaining,
-            &$interventions,
+            &$start,
         ): ExecutionReport {
+            $error = $error?->normalize();
+
+            if ($claimed && $journal !== null) {
+                $report = $journal->record(
+                    requestId: $requestId,
+                    requestHash: $requestHash,
+                    status: $status,
+                    attempts: $attempts,
+                    remaining: $remaining,
+                    start: $start,
+                    error: $error,
+                );
+            } else {
+                $report = new ExecutionReport(
+                    requestId: $requestId,
+                    sceneId: $initialRequest->sceneId,
+                    turnId: $initialRequest->turnId,
+                    status: $status,
+                    attemptsUsed: $attempts,
+                    remainingInterventions: $remaining,
+                    interventions: [],
+                    error: $error,
+                );
+            }
+
             $this->trace(
                 'finished',
                 $requestId,
@@ -108,49 +142,55 @@ final class AIExecutionCoordinator
                     'attempts_used' => $attempts,
                     'remaining_interventions' => $remaining,
                     'completed_interventions' => count(
-                        $interventions
+                        $report->interventions
                     ),
                     'error_code' => $error?->code,
                 ]
             );
 
-            return new ExecutionReport(
-                requestId: $requestId,
-                sceneId: $initialRequest->sceneId,
-                turnId: $initialRequest->turnId,
-                status: $status,
-                attemptsUsed: $attempts,
-                remainingInterventions: $remaining,
-                interventions: $interventions,
-                error: $error,
+            return $report;
+        };
+
+        $finishFailure = static function (
+            InferenceFailure $failure
+        ) use ($finish): ExecutionReport {
+            $failure = $failure->normalize();
+
+            $status = match ($failure->code) {
+                'cancelled' => 'cancelled',
+                'budget_exhausted' => 'budget_exhausted',
+                default => 'failed',
+            };
+
+            return $finish(
+                $status,
+                $failure
             );
         };
 
         $cancelled = fn (): bool => $this->store
             ->isCancelled($requestId);
 
-        $finishCancelled = fn (): ExecutionReport => $finish(
-            'cancelled',
-            new InferenceFailure(
-                code: 'cancelled',
-                retryable: false,
-            )
+        $finishCancelled = fn (): ExecutionReport => $finishFailure(
+            InferenceFailure::normalized('cancelled')
+        );
+
+        $finishConfiguration = fn (): ExecutionReport => $finishFailure(
+            InferenceFailure::normalized('configuration')
         );
 
         if (self::$active) {
-            return $finish(
-                'reentrant'
-            );
+            return $finish('reentrant');
         }
 
         self::$active = true;
 
         try {
-            /*
-             * Check simulation authorization before
-             * acquiring locks or consuming budget.
-             */
-            $this->validateExecution();
+            try {
+                $routeHash = $this->validateExecution();
+            } catch (LogicException) {
+                return $finishConfiguration();
+            }
 
             $this->trace(
                 'requested',
@@ -163,17 +203,53 @@ final class AIExecutionCoordinator
             );
 
             if ($sceneLock === null) {
-                return $finish(
-                    'scene_busy'
+                return $finish('scene_busy');
+            }
+
+            /*
+             * Load recovery state before taking a global
+             * inference slot.
+             */
+            try {
+                $journal = TurnExecutionJournal::open(
+                    $this->store,
+                    $initialRequest,
+                    $routeHash
                 );
+            } catch (LogicException) {
+                return $finishConfiguration();
+            }
+
+            /*
+             * A completed request can be replayed
+             * without occupying an inference slot.
+             */
+            if ($journal->hasReceipt($requestId)) {
+                $replayed = $journal->replay(
+                    $requestId,
+                    $requestHash
+                );
+
+                if ($replayed === null) {
+                    return $finish('duplicate_request');
+                }
+
+                $this->trace(
+                    'replayed',
+                    $requestId,
+                    $initialRequest,
+                    [
+                        'status' => $replayed->status,
+                    ]
+                );
+
+                return $replayed;
             }
 
             $slotLock = $this->store->trySlot();
 
             if ($slotLock === null) {
-                return $finish(
-                    'capacity_exhausted'
-                );
+                return $finish('capacity_exhausted');
             }
 
             if (
@@ -181,10 +257,14 @@ final class AIExecutionCoordinator
                     $requestId
                 )
             ) {
-                return $finish(
-                    'duplicate_request'
-                );
+                return $finish('duplicate_request');
             }
+
+            $journal->start();
+
+            $start = $journal->confirmedCount();
+
+            $claimed = true;
 
             if ($cancelled()) {
                 return $finishCancelled();
@@ -193,16 +273,38 @@ final class AIExecutionCoordinator
             $remaining = $this->store->initializeBudget(
                 $initialRequest->sceneId,
                 $initialRequest->turnId,
-                $initialRequest->remainingInterventions,
+                $initialRequest->remainingInterventions
             );
 
-            /*
-             * The loop has a persistent, monotonically
-             * decreasing budget.
-             */
+            $blocked = $journal->blockedFailure();
+
+            if ($blocked !== null) {
+                return $finishFailure($blocked);
+            }
+
+            if ($remaining === 0) {
+                return $finishFailure(
+                    InferenceFailure::normalized(
+                        'budget_exhausted'
+                    )
+                );
+            }
+
             while ($remaining > 0) {
                 if ($cancelled()) {
                     return $finishCancelled();
+                }
+
+                /*
+                 * Configuration may change in a long-lived
+                 * worker. Never silently switch routes.
+                 */
+                try {
+                    $this->assertRouteUnchanged(
+                        $routeHash
+                    );
+                } catch (LogicException) {
+                    return $finishConfiguration();
                 }
 
                 $directorRequest = $this->directorRequest(
@@ -210,10 +312,6 @@ final class AIExecutionCoordinator
                     $remaining
                 );
 
-                /*
-                 * Reserve before performing any
-                 * potentially failing gateway operation.
-                 */
                 $remaining = $this->store->reserve(
                     $initialRequest->sceneId,
                     $initialRequest->turnId,
@@ -236,10 +334,20 @@ final class AIExecutionCoordinator
                     return $finishCancelled();
                 }
 
+                /*
+                 * A pending selection survives failures
+                 * and process termination.
+                 */
+                $decision = $journal->pendingDecision();
+
+                $recovering = $decision !== null;
+
                 try {
-                    $decision = $this->director->decide(
-                        $directorRequest
-                    );
+                    if ($decision === null) {
+                        $decision = $this->director->decide(
+                            $directorRequest
+                        );
+                    }
 
                     $decision->assertMatches(
                         $directorRequest
@@ -249,22 +357,28 @@ final class AIExecutionCoordinator
                         $directorRequest,
                         $decision
                     );
+
+                    $this->validateResponseMetadata(
+                        $decision->metadata
+                    );
                 } catch (InvalidArgumentException) {
-                    return $finish(
-                        'failed',
-                        new InferenceFailure(
-                            code: 'invalid_output',
-                            retryable: false,
+                    return $finishFailure(
+                        InferenceFailure::normalized(
+                            'invalid_output'
                         )
+                    );
+                } catch (NarrativeTransportException $exception) {
+                    return $finishFailure(
+                        $exception->failure
                     );
                 } catch (AiProviderException) {
-                    return $finish(
-                        'failed',
-                        new InferenceFailure(
-                            code: 'unavailable',
-                            retryable: true,
+                    return $finishFailure(
+                        InferenceFailure::normalized(
+                            'unavailable'
                         )
                     );
+                } catch (LogicException) {
+                    return $finishConfiguration();
                 }
 
                 if ($cancelled()) {
@@ -272,22 +386,27 @@ final class AIExecutionCoordinator
                 }
 
                 if ($decision->error !== null) {
-                    return $finish(
-                        $decision->error->code === 'cancelled'
-                            ? 'cancelled'
-                            : 'failed',
+                    return $finishFailure(
                         $decision->error
                     );
                 }
 
                 if ($decision->nextSpeakerProfileId === null) {
-                    return $finish(
-                        'waiting_for_user'
-                    );
+                    return $finish('waiting_for_user');
+                }
+
+                if (! $recovering) {
+                    /*
+                     * Persist the selected speaker
+                     * before invoking the narrator.
+                     */
+                    $journal->select($decision);
                 }
 
                 $this->trace(
-                    'director_decided',
+                    $recovering
+                        ? 'director_recovered'
+                        : 'director_decided',
                     $requestId,
                     $initialRequest,
                     [
@@ -296,10 +415,19 @@ final class AIExecutionCoordinator
                     ]
                 );
 
+                if ($cancelled()) {
+                    return $finishCancelled();
+                }
+
+                /*
+                 * Context builders receive all previously
+                 * confirmed interventions, including those
+                 * recovered from earlier requests.
+                 */
                 $narrativeRequest = $buildNarrativeRequest(
                     $directorRequest,
                     $decision,
-                    $interventions
+                    $journal->responses()
                 );
 
                 if (
@@ -310,13 +438,23 @@ final class AIExecutionCoordinator
                         $narrativeRequest
                     )
                 ) {
-                    return $finish(
-                        'failed',
-                        new InferenceFailure(
-                            code: 'internal_error',
-                            retryable: false,
+                    return $finishFailure(
+                        InferenceFailure::normalized(
+                            'internal_error'
                         )
                     );
+                }
+
+                try {
+                    $journal->pinNarrative(
+                        $narrativeRequest
+                    );
+
+                    $this->assertRouteUnchanged(
+                        $routeHash
+                    );
+                } catch (LogicException) {
+                    return $finishConfiguration();
                 }
 
                 if ($cancelled()) {
@@ -331,42 +469,64 @@ final class AIExecutionCoordinator
                     $narrative->assertMatches(
                         $narrativeRequest
                     );
+
+                    $this->validateResponseMetadata(
+                        $narrative->metadata
+                    );
                 } catch (InvalidArgumentException) {
-                    return $finish(
-                        'failed',
-                        new InferenceFailure(
-                            code: 'invalid_output',
-                            retryable: false,
+                    return $finishFailure(
+                        InferenceFailure::normalized(
+                            'invalid_output'
                         )
+                    );
+                } catch (NarrativeTransportException $exception) {
+                    return $finishFailure(
+                        $exception->failure
                     );
                 } catch (AiProviderException) {
-                    return $finish(
-                        'failed',
-                        new InferenceFailure(
-                            code: 'unavailable',
-                            retryable: true,
+                    return $finishFailure(
+                        InferenceFailure::normalized(
+                            'unavailable'
                         )
                     );
+                } catch (LogicException) {
+                    return $finishConfiguration();
                 }
 
-                /*
-                 * A cancellation requested while the narrator
-                 * was running prevents accepting that response.
-                 */
                 if ($cancelled()) {
                     return $finishCancelled();
                 }
 
                 if ($narrative->error !== null) {
-                    return $finish(
-                        $narrative->error->code === 'cancelled'
-                            ? 'cancelled'
-                            : 'failed',
+                    return $finishFailure(
                         $narrative->error
                     );
                 }
 
-                $interventions[] = $narrative;
+                /*
+                 * Reject a result if configuration changed
+                 * while generation was running.
+                 */
+                try {
+                    $this->assertRouteUnchanged(
+                        $routeHash
+                    );
+                } catch (LogicException) {
+                    return $finishConfiguration();
+                }
+
+                if ($cancelled()) {
+                    return $finishCancelled();
+                }
+
+                /*
+                 * This is the local confirmation boundary.
+                 * A confirmed response is never regenerated
+                 * as part of recovery.
+                 */
+                $journal->confirm(
+                    $narrative
+                );
 
                 $this->trace(
                     'narrative_completed',
@@ -391,10 +551,8 @@ final class AIExecutionCoordinator
             );
         } catch (Throwable $exception) {
             /*
-             * Infrastructure and programming failures
-             * are not disguised as successful inference.
-             *
-             * Do not log exception messages or request text.
+             * Infrastructure failures and unexpected
+             * programming errors must still fail visibly.
              */
             $this->trace(
                 'aborted',
@@ -420,8 +578,10 @@ final class AIExecutionCoordinator
         }
     }
 
-    private function validateExecution(): void
+    private function validateExecution(): string
     {
+        $descriptors = [];
+
         foreach (['director', 'narrator'] as $role) {
             $descriptor = $this->router->forRole(
                 $role
@@ -431,11 +591,76 @@ final class AIExecutionCoordinator
                 $descriptor->role !== $role
                 || $descriptor->driver !== 'simulated'
                 || $descriptor->status !== AIModelDescriptor::SIMULATED
+                || $descriptor->provider !== null
+                || $descriptor->model !== null
             ) {
                 throw new LogicException(
                     'AI execution requires simulation-only roles.'
                 );
             }
+
+            $descriptor->generationOptions();
+
+            $descriptors[$role] = $descriptor;
+        }
+
+        return TurnExecutionJournal::fingerprint([
+            'descriptors' => $descriptors,
+            'director_gateway' => $this->gatewayIdentity(
+                $this->director
+            ),
+            'narrator_gateway' => $this->gatewayIdentity(
+                $this->narrator
+            ),
+        ]);
+    }
+
+    private function assertRouteUnchanged(
+        string $expectedHash
+    ): void {
+        if (
+            $this->validateExecution()
+            !== $expectedHash
+        ) {
+            throw new LogicException(
+                'AI execution route changed during recovery.'
+            );
+        }
+    }
+
+    private function gatewayIdentity(
+        object $gateway
+    ): string {
+        $reflection = new ReflectionClass(
+            $gateway
+        );
+
+        /*
+         * Anonymous classes are used by our fixtures.
+         * Use a stable source identity rather than a
+         * runtime-generated anonymous class suffix.
+         */
+        if ($reflection->isAnonymous()) {
+            return 'anonymous:'
+                .$reflection->getFileName()
+                .':'
+                .$reflection->getStartLine();
+        }
+
+        return $gateway::class;
+    }
+
+    private function validateResponseMetadata(
+        ProviderMetadata $metadata
+    ): void {
+        if (
+            $metadata->driver !== 'simulated'
+            || $metadata->provider !== null
+            || $metadata->model !== null
+        ) {
+            throw new InvalidArgumentException(
+                'AI response provider does not match the execution route.'
+            );
         }
     }
 

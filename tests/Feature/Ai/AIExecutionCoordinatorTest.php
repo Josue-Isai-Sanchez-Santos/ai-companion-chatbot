@@ -238,18 +238,33 @@ final class AIExecutionCoordinatorTest extends TestCase
             AIExecutionCoordinator::class
         );
 
-        try {
-            $this->runTurn($coordinator);
+        $report = $this->runTurn(
+            $coordinator
+        );
 
-            $this->fail(
-                'Disabled v2 execution was accepted.'
-            );
-        } catch (LogicException $exception) {
-            $this->assertStringContainsString(
-                'AI v2 is disabled.',
-                $exception->getMessage()
-            );
-        }
+        $this->assertSame(
+            'failed',
+            $report->status
+        );
+
+        $this->assertSame(
+            'configuration',
+            $report->error->code
+        );
+
+        $this->assertFalse(
+            $report->error->retryable
+        );
+
+        $this->assertSame(
+            0,
+            $report->attemptsUsed
+        );
+
+        $this->assertSame(
+            [],
+            $report->interventions
+        );
 
         $this->assertSame(
             [],
@@ -991,6 +1006,26 @@ final class AIExecutionCoordinatorTest extends TestCase
         $this->assertSame(
             'budget_exhausted',
             $firstReport['status']
+        );
+
+        $replayed = $this->runTurn(
+            $coordinator,
+            sceneId: 11,
+            budget: 1,
+            requestId: $firstId,
+        );
+
+        $this->assertSame(
+            $firstReport,
+            json_decode(
+                json_encode(
+                    $replayed,
+                    JSON_THROW_ON_ERROR
+                ),
+                true,
+                512,
+                JSON_THROW_ON_ERROR
+            )
         );
 
         /*

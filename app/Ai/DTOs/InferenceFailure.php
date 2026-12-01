@@ -13,6 +13,8 @@ final readonly class InferenceFailure implements JsonSerializable
         'unavailable',
         'cancelled',
         'internal_error',
+        'budget_exhausted',
+        'configuration',
     ];
 
     public function __construct(
@@ -24,6 +26,31 @@ final readonly class InferenceFailure implements JsonSerializable
                 'Invalid inference failure code.'
             );
         }
+    }
+
+    public static function normalized(
+        string $code,
+        ?bool $retryable = null,
+    ): self {
+        $allowsRetry = in_array(
+            $code,
+            ['timeout', 'unavailable'],
+            true
+        );
+
+        return new self(
+            code: $code,
+            retryable: $allowsRetry
+                && ($retryable ?? true),
+        );
+    }
+
+    public function normalize(): self
+    {
+        return self::normalized(
+            $this->code,
+            $this->retryable
+        );
     }
 
     public function jsonSerialize(): array

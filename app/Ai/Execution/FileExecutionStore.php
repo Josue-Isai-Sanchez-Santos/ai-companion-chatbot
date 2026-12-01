@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Ai\Execution;
 
 use InvalidArgumentException;
+use JsonException;
 use LogicException;
 use RuntimeException;
 
@@ -13,6 +14,8 @@ final class FileExecutionStore
     private readonly string $directory;
 
     private readonly int $maxConcurrentTurns;
+
+    private const MAX_JOURNAL_BYTES = 8 * 1024 * 1024;
 
     public function __construct(
         mixed $directory,
@@ -341,13 +344,19 @@ final class FileExecutionStore
         string $name,
         int $remaining,
     ): void {
-        /*
-         * Write a temporary file on the same filesystem,
-         * then replace the state file.
-         */
+        $this->writeState(
+            $name,
+            (string) $remaining
+        );
+    }
+
+    private function writeState(
+        string $name,
+        string $contents,
+    ): void {
         $temporary = @tempnam(
             $this->directory,
-            'budget-'
+            'state-'
         );
 
         if (
@@ -359,7 +368,7 @@ final class FileExecutionStore
             }
 
             throw new RuntimeException(
-                'Cannot create temporary execution budget.'
+                'Cannot create temporary execution state.'
             );
         }
 
@@ -367,11 +376,17 @@ final class FileExecutionStore
             if (
                 file_put_contents(
                     $temporary,
-                    (string) $remaining
-                ) !== 1
+                    $contents
+                ) !== strlen($contents)
             ) {
                 throw new RuntimeException(
-                    'Cannot write AI execution budget.'
+                    'Cannot write AI execution state.'
+                );
+            }
+
+            if (! @chmod($temporary, 0600)) {
+                throw new RuntimeException(
+                    'Cannot protect AI execution state.'
                 );
             }
 
@@ -382,7 +397,7 @@ final class FileExecutionStore
                 )
             ) {
                 throw new RuntimeException(
-                    'Cannot replace AI execution budget.'
+                    'Cannot replace AI execution state.'
                 );
             }
         } finally {
@@ -390,6 +405,113 @@ final class FileExecutionStore
                 @unlink($temporary);
             }
         }
+    }
+
+    /**
+     * Must be called while holding the scene lock.
+     */
+    public function loadJournal(
+        int $sceneId,
+        int $turnId,
+    ): ?array {
+        $name = $this->journalName(
+            $sceneId,
+            $turnId
+        );
+
+        if (! $this->exists($name)) {
+            return null;
+        }
+
+        $contents = @file_get_contents(
+            $this->path($name),
+            false,
+            null,
+            0,
+            self::MAX_JOURNAL_BYTES + 1
+        );
+
+        if (
+            $contents === false
+            || strlen($contents) > self::MAX_JOURNAL_BYTES
+        ) {
+            throw new RuntimeException(
+                'AI execution journal is unavailable or oversized.'
+            );
+        }
+
+        try {
+            $state = json_decode(
+                $contents,
+                true,
+                32,
+                JSON_THROW_ON_ERROR
+            );
+        } catch (JsonException) {
+            throw new RuntimeException(
+                'AI execution journal is corrupted.'
+            );
+        }
+
+        if (! is_array($state)) {
+            throw new RuntimeException(
+                'AI execution journal is corrupted.'
+            );
+        }
+
+        return $state;
+    }
+
+    /**
+     * Must be called while holding the scene lock.
+     */
+    public function saveJournal(
+        int $sceneId,
+        int $turnId,
+        array $state,
+    ): void {
+        try {
+            $contents = json_encode(
+                $state,
+                JSON_THROW_ON_ERROR
+                | JSON_UNESCAPED_UNICODE
+                | JSON_UNESCAPED_SLASHES
+                | JSON_PRESERVE_ZERO_FRACTION
+            );
+        } catch (JsonException) {
+            throw new RuntimeException(
+                'Cannot serialize AI execution journal.'
+            );
+        }
+
+        if (
+            strlen($contents) > self::MAX_JOURNAL_BYTES
+        ) {
+            throw new RuntimeException(
+                'AI execution journal exceeds its safety limit.'
+            );
+        }
+
+        $this->writeState(
+            $this->journalName($sceneId, $turnId),
+            $contents
+        );
+    }
+
+    private function journalName(
+        int $sceneId,
+        int $turnId,
+    ): string {
+        if (
+            $sceneId < 1
+            || $turnId < 1
+        ) {
+            throw new InvalidArgumentException(
+                'Invalid execution journal identity.'
+            );
+        }
+
+        return "journal-{$sceneId}-{$turnId}.json";
     }
 
     private function createMarker(
