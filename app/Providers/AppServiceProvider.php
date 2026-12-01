@@ -7,6 +7,7 @@ use App\Ai\Contracts\ChatGateway;
 use App\Ai\Contracts\EmbeddingGateway;
 use App\Ai\Contracts\NarrativeGateway;
 use App\Ai\Contracts\SceneDirectorGateway;
+use App\Ai\Execution\FileExecutionStore;
 use App\Ai\Gateways\SimulatedNarrativeGateway;
 use App\Ai\Gateways\SimulatedSceneDirectorGateway;
 use App\Ai\Routing\AIRoleRouter;
@@ -60,6 +61,14 @@ class AppServiceProvider extends ServiceProvider
         $this->app->bind(
             NarrativeGateway::class,
             SimulatedNarrativeGateway::class
+        );
+
+        $this->app->bind(
+            FileExecutionStore::class,
+            static fn (): FileExecutionStore => new FileExecutionStore(
+                config('ai_execution.directory'),
+                config('ai_execution.max_concurrent_turns'),
+            )
         );
 
         $this->app->singleton(
